@@ -160,6 +160,23 @@ def check_root(root, L):
         L.warn("MEMORY.md", f"{n} lines — spec recommends keeping the index under 200")
 
 
+def record_id(mid, where, ids, L, defaulted=False):
+    """Note a memory's id, and report it if another memory already has it.
+
+    `defaulted` marks a journal entry with no `id:`: the spec gives it
+    `journal-{created}`, so two entries on one day collide unless one sets
+    its own id.
+    """
+    if mid not in ids:
+        ids[mid] = (where, defaulted)
+        return
+    other, other_defaulted = ids[mid]
+    msg = f"duplicate id `{mid}` (also in {other})"
+    if defaulted or other_defaulted:
+        msg += " — a journal entry without `id:` defaults to `journal-{created}`; give one of them an explicit `id:`"
+    L.error(where, msg)
+
+
 def check_memory(rel, fm, body, L, today, args, ids):
     where = str(rel)
     if "__error__" in fm:
@@ -196,6 +213,10 @@ def check_memory(rel, fm, body, L, today, args, ids):
                 L.error(where, f"journal entry missing `{k}:`")
         if fm.get("trust", "confirmed") != "confirmed":
             L.info(where, "journal `trust` is always confirmed; the field can be omitted")
+        if fm.get("id") is not None:
+            record_id(fm["id"], where, ids, L)
+        elif created:
+            record_id(f"journal-{created.isoformat()}", where, ids, L, defaulted=True)
         secs = headings(body)
         if not any(any(s.startswith(j) for s in secs) for j in JOURNAL_SECTIONS):
             L.info(where, "journal body has none of the recommended sections (Tone / What we built / What mattered / Something to carry forward)")
@@ -205,12 +226,8 @@ def check_memory(rel, fm, body, L, today, args, ids):
     for k in CORE:
         if k not in fm:
             L.error(where, f"missing required field `{k}:`")
-    mid = fm.get("id")
-    if mid is not None:
-        if mid in ids:
-            L.error(where, f"duplicate id `{mid}` (also in {ids[mid]})")
-        else:
-            ids[mid] = where
+    if fm.get("id") is not None:
+        record_id(fm["id"], where, ids, L)
     if "trust" in fm and fm["trust"] not in TRUST:
         L.error(where, f"unknown trust `{fm['trust']}`")
     if "author" in fm and fm["author"] not in AUTHORS:

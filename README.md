@@ -25,7 +25,7 @@ Exit status is 0 when clean, 1 on any error (or any warning with `--strict`).
 - `MORE.md` or `MEMORY.md` missing, or `MORE.md` without `protocol`/`version`
 - required frontmatter fields missing (`id`, `type`, `trust`, `status`, `created`, `author`, `subject`; journal entries need only `type`, `created`, `subject`)
 - unknown `type`, `trust`, `author`, or a `status` that is not valid for the type
-- duplicate ids; dates that are not `YYYY-MM-DD`; `updated` before `created`
+- duplicate ids, journal entries included: one without `id:` gets `journal-{created}`, so two entries on the same day need an explicit `id:` on one of them; dates that are not `YYYY-MM-DD`; `updated` before `created`
 - `deprecated` or `expired` without a `deprecated_reason`
 - constraints without `scope`, or project-scoped without `project`
 - index links that point at files that do not exist

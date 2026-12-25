@@ -3,6 +3,7 @@
 A checker for [More Protocol](https://github.com/krsboone/more-protocol) memory
 stores. It reads a store and reports where the files have drifted from the
 spec, where the lifecycle rules have not been applied, and where upkeep is due.
+It follows spec v0.9; v0.7 and v0.8 stores use the same format.
 
 [`more-map`](https://github.com/krsboone/more-map) shows you the shape of a
 store. `more-lint` tells you what needs fixing.
@@ -36,7 +37,10 @@ Exit status is 0 when clean, 1 on any error (or any warning with `--strict`).
 - `resolved` handoffs older than `--resolved-days` that should be deprecated
 - `superseded` handoffs that do not point at their successor
 - `mirror_of` / `mirrors` values that are not `more://` URIs
-- active memories not listed in `MEMORY.md`; an index over 200 lines
+- active memories not listed in `MEMORY.md`; an index over 200 lines, or an entry over `--entry-chars`
+- in the index's focus table: a focus no memory is tagged with, one whose starting point lacks its tag, or a word that belongs to two
+- a newest journal entry over `--journal-words`, since it loads at every start
+- a look back over the journal that is due, counted from the `Last look: YYYY-MM-DD` line in `MEMORY.md`
 - uncommitted changes or unpushed commits in the store's git repo
 - an `assessment/` directory whose newest snapshot is older than `--assessment-days`
 
@@ -45,7 +49,9 @@ Exit status is 0 when clean, 1 on any error (or any warning with `--strict`).
 - extra frontmatter fields the spec does not define
 - a nested store or git repository inside the store (skipped)
 - in-flight handoffs missing the recommended body sections, or without an `expires` date
-- a journal whose newest entry is older than `--journal-days`
+- a journal whose newest entry is older than `--journal-days`; how many older entries run long
+- handoffs that belong to no focus, when the index has a focus table
+- a handoff tagged `conversation` that has gone quiet. It's an invitation, not stale work
 
 ## Thresholds
 
@@ -55,6 +61,16 @@ Exit status is 0 when clean, 1 on any error (or any warning with `--strict`).
 | `--resolved-days` | 14 | a `resolved` handoff older than this should be deprecated |
 | `--assessment-days` | 45 | warn when the latest assessment snapshot is older than this |
 | `--journal-days` | 30 | note when the latest journal entry is older than this |
+| `--entry-chars` | 300 | an index entry longer than this is flagged; the spec aims for about 200 |
+| `--journal-words` | 300 | a journal entry longer than this is flagged |
+| `--look-entries` | 10 | a look back is due after this many new journal entries |
+| `--look-days` | 45 | or after this many days, if there are any new entries |
+
+## Tests
+
+```bash
+python3 test_more_lint.py
+```
 
 ## Why
 

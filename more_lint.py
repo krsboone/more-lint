@@ -18,11 +18,14 @@ Checks, by level:
          index links that point nowhere.
   WARN   drift the spec says to correct — legacy field names, handoffs
          past their expiry or untouched for weeks, resolved handoffs not
-         yet deprecated, memories missing from the index, uncommitted or
-         unpushed changes, an assessment or journal that is overdue.
+         yet deprecated, memories missing from the index, index entries
+         that have grown too long, a focus nothing is tagged with, a newest
+         journal entry too long to load every session, a look back that is
+         due, uncommitted or unpushed changes, an overdue assessment.
   INFO   things worth knowing that are not wrong — files outside the spec
          (no frontmatter), unknown extra fields, a nested store or repo,
-         a handoff body without the recommended sections.
+         a handoff body without the recommended sections, a handoff that
+         belongs to no focus, a conversation nobody has returned to.
 """
 
 import argparse
@@ -38,7 +41,8 @@ try:
 except ImportError:
     sys.exit("more-lint needs PyYAML:  pip install pyyaml")
 
-SPEC_VERSION = "0.7"
+SPEC_VERSION = "0.9"
+SAME_FORMAT  = {"0.7", "0.8", "0.9"}   # v0.8 and v0.9 changed no required field
 
 TYPES          = {"user", "feedback", "project", "reference", "experience",
                   "handoff", "constraint", "journal"}
@@ -48,7 +52,7 @@ STATUS_BASE    = {"active", "deprecated"}
 STATUS_HANDOFF = STATUS_BASE | {"partial", "parked", "resolved", "superseded", "expired"}
 CORE           = ("id", "type", "trust", "status", "created", "author", "subject")
 KNOWN = set(CORE) | {"updated", "tags", "deprecated_reason", "expires", "history",
-                     "scope", "project", "exempt", "mirror_of", "mirrors"}
+                     "scope", "project", "exempt", "mirror_of", "mirrors", "system"}
 LEGACY = {
     "expires_after": "use `expires: YYYY-MM-DD` (v0.7)",
     "mirrored_to":   "use `mirrors: [more://...]` (v0.7)",
@@ -65,6 +69,8 @@ ROOT_NON_MEMORY  = {"MEMORY.md", "MORE.md", "README.md"}
 FM_RE   = re.compile(r"^---\r?\n(.*?)\r?\n---\r?\n?", re.S)
 LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\s#]+)(?:#[^)]*)?\)")
 URI_RE  = re.compile(r"^more://(\./|[^\s/]+(/[^\s/]+)*/)[A-Za-z0-9._-]+$")
+LAST_LOOK_RE = re.compile(r"\bLast look:\**\s*(\d{4}-\d{2}-\d{2})", re.I)
+MAX_FOCUSES = 12
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 
@@ -90,6 +96,37 @@ def frontmatter(text):
     if not isinstance(fm, dict):
         return {"__error__": "frontmatter is not a mapping"}, text[m.end():]
     return fm, text[m.end():]
+
+
+def tags_of(fm):
+    t = fm.get("tags") or []
+    return {str(x) for x in (t if isinstance(t, list) else [t])}
+
+
+def split_focus(text):
+    """Split the index into (everything else, the lines under `## Focus`)."""
+    rest, focus, inside = [], [], False
+    for line in text.splitlines():
+        if line.startswith("## "):
+            inside = line[3:].strip().lower() == "focus"
+        (focus if inside else rest).append(line)
+    return "\n".join(rest), focus
+
+
+def focus_rows(lines):
+    """[(name, [other words], start-with target or None)] from the focus table."""
+    rows = []
+    for line in lines:
+        if not line.lstrip().startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        name = cells[0].strip("`* ")
+        if not name or name.lower() == "focus" or set(name) <= set("-: "):
+            continue
+        also = [w.strip() for w in cells[1].split(",") if w.strip()] if len(cells) > 1 else []
+        link = LINK_RE.search(cells[2]) if len(cells) > 2 else None
+        rows.append((name, also, link.group(1) if link else None))
+    return rows
 
 
 def headings(body):
@@ -133,7 +170,7 @@ class Lint:
 
 # ── checks ────────────────────────────────────────────────────────────────────
 
-def check_root(root, L):
+def check_root(root, L, args):
     more = root / "MORE.md"
     if not more.exists():
         L.error("MORE.md", "missing — every conforming store needs a protocol identifier")
@@ -147,7 +184,7 @@ def check_root(root, L):
             v = str(fm.get("version", "")).strip()
             if not v:
                 L.error("MORE.md", "`version:` missing")
-            elif v != SPEC_VERSION:
+            elif v not in SAME_FORMAT:
                 L.info("MORE.md", f"store declares v{v}; this linter checks against v{SPEC_VERSION}")
             if fm.get("store_type") not in {"personal", "shared", "reference-only"}:
                 L.warn("MORE.md", "`store_type:` should be personal | shared | reference-only")
@@ -158,6 +195,14 @@ def check_root(root, L):
     n = len(idx.read_text(errors="replace").splitlines())
     if n > 200:
         L.warn("MEMORY.md", f"{n} lines — spec recommends keeping the index under 200")
+    for i, line in enumerate(idx.read_text(errors="replace").splitlines(), 1):
+        if not re.match(r"\s*(?:[-*]|\|)\s*\**\[", line):
+            continue
+        # Count what a reader sees: a link's path isn't content.
+        shown = len(re.sub(r"\]\([^)]*\)", "]", line).strip())
+        if shown > args.entry_chars:
+            name = re.search(r"\[([^\]]*)\]", line).group(1)
+            L.warn("MEMORY.md", f"line {i} ({name}) is {shown} characters — aim for about 200; keep results and state in the file")
 
 
 def record_id(mid, where, ids, L, defaulted=False):
@@ -283,7 +328,9 @@ def check_memory(rel, fm, body, L, today, args, ids):
                 L.warn(where, f"past its expiry ({expires}) — mark `expired`, or update and extend")
             elif not expires:
                 L.info(where, "in-flight handoff has no `expires:` date")
-            if last and (today - last).days > args.stale_days:
+            if last and (today - last).days > args.stale_days and "conversation" in tags_of(fm):
+                L.info(where, f"open conversation, quiet for {(today - last).days} days — mention it at a natural opening, or park it")
+            elif last and (today - last).days > args.stale_days:
                 L.warn(where, f"untouched for {(today - last).days} days — still in flight? park it or update it")
             secs = headings(body)
             missing = [s for s in HANDOFF_SECTIONS if s not in secs]
@@ -301,9 +348,12 @@ def check_index(root, records, L):
     idx = root / "MEMORY.md"
     if not idx.exists():
         return
-    text = idx.read_text(errors="replace")
+    rest, focus = split_focus(idx.read_text(errors="replace"))
     linked = set()
-    for m in LINK_RE.finditer(text):
+    # A focus row points at a memory but doesn't list it, so its links are
+    # checked without counting as index entries.
+    for m, lists in [(m, True) for m in LINK_RE.finditer(rest)] + \
+                    [(m, False) for m in LINK_RE.finditer("\n".join(focus))]:
         target = m.group(1)
         if "://" in target or target.startswith("mailto:"):
             continue
@@ -315,15 +365,81 @@ def check_index(root, records, L):
             continue
         if not p.exists():
             L.error("MEMORY.md", f"link target does not exist: {target}")
-        else:
+        elif lists:
             linked.add(str(rel))
-    for rel, t, status in records:
+    for rel, t, status, _ in records:
         if t in (None, "journal"):
             continue
         if status in {"deprecated", "expired", "superseded"}:
             continue
         if str(rel) not in linked:
             L.warn(str(rel), "not listed in MEMORY.md")
+
+
+def check_focus(root, records, L):
+    """The focus table, if the index has one: every name in use, none ambiguous."""
+    idx = root / "MEMORY.md"
+    if not idx.exists():
+        return
+    rows = focus_rows(split_focus(idx.read_text(errors="replace"))[1])
+    if not rows:
+        return
+    if len(rows) > MAX_FOCUSES:
+        L.info("MEMORY.md", f"{len(rows)} focuses — the spec suggests around ten")
+    tagged = {str(rel): tags for rel, t, _, tags in records if t}
+    used = set().union(*tagged.values()) if tagged else set()
+    owner = {}
+    for name, also, start in rows:
+        if name not in used:
+            L.warn("MEMORY.md", f"focus `{name}` matches nothing — no memory has that tag")
+        elif start:
+            rel = os.path.normpath(start)
+            if rel in tagged and name not in tagged[rel]:
+                L.warn("MEMORY.md", f"focus `{name}` starts with {start}, which isn't tagged `{name}`")
+        for word in {w.lower() for w in [name, *also]}:
+            if owner.setdefault(word, name) != name:
+                L.warn("MEMORY.md", f"`{word}` belongs to two focuses, `{owner[word]}` and `{name}`")
+    names = {name for name, _, _ in rows}
+    for rel, t, status, tags in records:
+        if t == "handoff" and status in {"active", "partial", "parked"} \
+                and not tags & names and "conversation" not in tags:
+            L.info(str(rel), "belongs to no focus — tag it with one, or leave it to load by its index entry")
+
+
+def journal_entries(root):
+    """[(date, name, words)] for the journal, oldest first."""
+    out = []
+    for p in sorted((root / "journal").glob("*.md")):
+        fm, body = frontmatter(p.read_text(errors="replace"))
+        d = to_date((fm or {}).get("created"))
+        if d:
+            out.append((d, p.name, len(body.split())))
+    # By stem: "2026-04-05-2" follows "2026-04-05", but with ".md" on it wouldn't.
+    return sorted(out, key=lambda e: (e[0], Path(e[1]).stem))
+
+
+def check_journal(root, L, today, args):
+    entries = journal_entries(root)
+    if not entries:
+        return
+    _, name, words = entries[-1]
+    if words > args.journal_words:
+        L.warn(f"journal/{name}", f"{words} words, and it loads at every start — aim for about 300; is it more than one sitting?")
+    long = [e for e in entries[:-1] if e[2] > args.journal_words]
+    if long:
+        top = max(long, key=lambda e: e[2])
+        L.info("journal/", f"{len(long)} older entr{'ies' if len(long) != 1 else 'y'} over {args.journal_words} words (longest: {top[1]}, {top[2]})")
+
+    idx = root / "MEMORY.md"
+    m = LAST_LOOK_RE.search(idx.read_text(errors="replace")) if idx.exists() else None
+    look = to_date(m.group(1)) if m else None
+    if look is None:
+        if len(entries) >= args.look_entries:
+            L.info("journal/", f"{len(entries)} entries and no look back on record — after one, note `Last look: YYYY-MM-DD` in MEMORY.md")
+        return
+    since = [e for e in entries if e[0] > look]
+    if since and (len(since) >= args.look_entries or (today - look).days > args.look_days):
+        L.warn("journal/", f"a look back is due — {len(since)} entr{'ies' if len(since) != 1 else 'y'} since {look}; which lessons still matter?")
 
 
 def check_git(root, L):
@@ -383,6 +499,10 @@ def main():
     ap.add_argument("--resolved-days", type=int, default=14, help="resolved handoff older than this should be deprecated (14)")
     ap.add_argument("--assessment-days", type=int, default=45, help="warn when the latest assessment is older than this (45)")
     ap.add_argument("--journal-days", type=int, default=30, help="note when the latest journal entry is older than this (30)")
+    ap.add_argument("--entry-chars", type=int, default=300, help="index entry longer than this is flagged (300)")
+    ap.add_argument("--journal-words", type=int, default=300, help="journal entry longer than this is flagged (300)")
+    ap.add_argument("--look-entries", type=int, default=10, help="a look back is due after this many new journal entries (10)")
+    ap.add_argument("--look-days", type=int, default=45, help="a look back is due after this many days, if there are new entries (45)")
     ap.add_argument("--quiet", action="store_true", help="hide INFO items")
     args = ap.parse_args()
 
@@ -394,7 +514,7 @@ def main():
 
     today = date.today()
     L = Lint()
-    check_root(root, L)
+    check_root(root, L, args)
 
     ids, records = {}, []
     for p, rel in walk(root):
@@ -403,14 +523,16 @@ def main():
         fm, body = frontmatter(p.read_text(errors="replace"))
         if fm is None:
             L.info(str(rel), "no frontmatter — outside the spec (fine for narrative or procedural files)")
-            records.append((rel, None, None))
+            records.append((rel, None, None, set()))
             continue
         t = check_memory(rel, fm, body, L, today, args, ids)
-        records.append((rel, t, fm.get("status")))
+        records.append((rel, t, fm.get("status"), tags_of(fm)))
     for d in sorted(getattr(walk, "nested", set())):
         L.info(str(d) + "/", "nested store or repository — skipped")
 
     check_index(root, records, L)
+    check_focus(root, records, L)
+    check_journal(root, L, today, args)
     check_git(root, L)
     check_cadence(root, L, today, args)
 
